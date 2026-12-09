@@ -27,6 +27,11 @@ public final class MaceSwapState {
    // и один из них не должен сбрасывать подавление за остальных.
    private static int suppressionDepth = 0;
 
+   // Отложенный удар булавой с земли: выполняется на следующем тике после удара мечом/топором.
+   private static boolean queuedGroundMaceHit = false;
+   private static int queuedGroundMaceTargetId = -1;
+   private static int queuedGroundMaceRestoreSlot = -1;
+
    private MaceSwapState() {
    }
 
@@ -46,6 +51,40 @@ public final class MaceSwapState {
       ItemStack mainHand = attacker.getMainHandStack();
       int originalSlot = attacker.getInventory().getSelectedSlot();
       boolean preferDensity = hasPoweredMaceEffect(attacker);
+
+      // === Удар с земли ===
+      // Пропускаем текущий удар как есть (мечом/топором/чем угодно),
+      // но планируем удар булавой на следующий тик через onPostVanillaAttack.
+      if (attacker.isOnGround()) {
+         if (!performingFollowUp) {
+            // Слот для возврата после всей цепочки — тот что был в руке изначально.
+            int restoreSlot = originalSlot;
+
+            // Если в руках не меч и не топор — переключиться на меч/топор для первого удара.
+            boolean isWeapon = mainHand.isIn(ItemTags.SWORDS) || mainHand.isIn(ItemTags.AXES);
+            if (!isWeapon) {
+               int weaponSlot = findPreferredSwordSlot(attacker, originalSlot);
+               if (weaponSlot < 0) {
+                  weaponSlot = findFirstHotbarSlot(attacker, ItemTags.AXES);
+               }
+               if (weaponSlot >= 0 && weaponSlot != originalSlot) {
+                  setSelectedHotbarSlot(client, attacker, weaponSlot);
+               }
+            }
+
+            // Есть булава в хотбаре — планируем удар ею после этого удара, с возвратом на исходный слот.
+            int maceSlot = findPreferredMaceInHotbar(attacker, false); // breach приоритет с земли
+            if (maceSlot >= 0) {
+               queuedGroundMaceHit = true;
+               queuedGroundMaceTargetId = target.getId();
+               queuedGroundMaceRestoreSlot = restoreSlot;
+            }
+         }
+         // Удар проходит как обычно (не отменяем).
+         return false;
+      }
+
+      // === Удар в воздухе (оригинальная логика) ===
       if (isBlockingWithShield(livingTarget)) {
          if (isFallingForStunSlam(attacker)) {
             int preferredMaceSlot = findPreferredMaceInHotbar(attacker, preferDensity);
@@ -99,6 +138,24 @@ public final class MaceSwapState {
    public static void onPostVanillaAttack(MinecraftClient client, ClientPlayerEntity attacker, Entity target) {
       if (performingFollowUp || client == null || attacker == null) {
          clearQueuedSwordSwap();
+         clearQueuedGroundMaceHit();
+         return;
+      }
+
+      // Отложенный удар булавой с земли.
+      if (queuedGroundMaceHit) {
+         if (target == null || target.getId() != queuedGroundMaceTargetId) {
+            clearQueuedGroundMaceHit();
+         } else {
+            int restoreSlot = queuedGroundMaceRestoreSlot;
+            clearQueuedGroundMaceHit();
+            int maceSlot = findPreferredMaceInHotbar(attacker, false);
+            if (maceSlot >= 0) {
+               performTemporaryAttack(client, target.getId(), maceSlot, restoreSlot);
+            } else if (restoreSlot >= 0) {
+               setSelectedHotbarSlot(client, attacker, restoreSlot);
+            }
+         }
          return;
       }
 
@@ -112,7 +169,7 @@ public final class MaceSwapState {
       }
 
       clearQueuedSwordSwap();
-      int swordSlot = findFirstHotbarSlot(attacker, ItemTags.SWORDS);
+      int swordSlot = findPreferredSwordSlot(attacker, attacker.getInventory().getSelectedSlot());
       if (swordSlot >= 0) {
          setSelectedHotbarSlot(client, attacker, swordSlot);
       }
@@ -337,5 +394,22 @@ public final class MaceSwapState {
    private static void clearQueuedSwordSwap() {
       queuedSwordSwap = false;
       queuedTargetId = -1;
+   }
+
+   private static void clearQueuedGroundMaceHit() {
+      queuedGroundMaceHit = false;
+      queuedGroundMaceTargetId = -1;
+      queuedGroundMaceRestoreSlot = -1;
+   }
+
+   /**
+    * Ищет меч в хотбаре. Если текущий слот уже меч — возвращает его (приоритет руке).
+    * Иначе возвращает первый меч в хотбаре.
+    */
+   static int findPreferredSwordSlot(ClientPlayerEntity player, int currentSlot) {
+      if (currentSlot >= 0 && currentSlot < 9 && player.getInventory().getStack(currentSlot).isIn(ItemTags.SWORDS)) {
+         return currentSlot;
+      }
+      return findFirstHotbarSlot(player, ItemTags.SWORDS);
    }
 }

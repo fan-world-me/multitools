@@ -99,6 +99,7 @@ public class MultitoolsClient implements ClientModInitializer {
    private int pearlCatchDelay = -1;
    private int previousPearlSlot = 0;
    private float pearlPitchStep = 0.0F;
+   private boolean pearlThrownByMod = false;
 
    private int supportPotionDelay = 0;
    private int elytraBouncePreserveTicks = 0;
@@ -657,6 +658,7 @@ public class MultitoolsClient implements ClientModInitializer {
       this.pearlCatchDelay = -1;
       this.previousPearlSlot = 0;
       this.pearlPitchStep = 0.0F;
+      this.pearlThrownByMod = false;
    }
 
    private void throwPearl(MinecraftClient client) {
@@ -670,6 +672,7 @@ public class MultitoolsClient implements ClientModInitializer {
          return;
       }
 
+      this.pearlThrownByMod = true;
       client.interactionManager.interactItem(player, Hand.MAIN_HAND);
    }
 
@@ -680,6 +683,16 @@ public class MultitoolsClient implements ClientModInitializer {
       }
 
       float pitch = player.getPitch();
+
+      if (!this.pearlThrownByMod) {
+         // Ручной бросок: wind charge не кидаем и слот не меняем.
+         // Только запоминаем текущий слот на случай если уже шла цепочка мода.
+         this.pearlThrownByMod = false;
+         return;
+      }
+
+      this.pearlThrownByMod = false;
+
       if (pitch >= -25.0F) {
          return;
       }
@@ -948,14 +961,14 @@ public class MultitoolsClient implements ClientModInitializer {
       }
 
       int sourceSlot = this.toScreenHandlerSlot(inventorySlot);
-      int offhandSlot = 45;
       int syncId = player.playerScreenHandler.syncId;
 
-      client.interactionManager.clickSlot(syncId, sourceSlot, 0, SlotActionType.PICKUP, player);
-      client.interactionManager.clickSlot(syncId, offhandSlot, 0, SlotActionType.PICKUP, player);
-
-      if (!player.playerScreenHandler.getCursorStack().isEmpty()) {
-         client.interactionManager.clickSlot(syncId, sourceSlot, 0, SlotActionType.PICKUP, player);
+      // Один клик SWAP (кнопка 40 = оффхенд) вместо трёх PICKUP: быстрее на тике после попа
+      // и нельзя застрять с предметом на курсоре, если часть кликов не дошла.
+      try {
+         client.interactionManager.clickSlot(syncId, sourceSlot, 40, SlotActionType.SWAP, player);
+      } catch (RuntimeException exception) {
+         // Не получилось поменять - просто пропускаем, попробуем на следующем тике.
       }
    }
 
